@@ -1,0 +1,191 @@
+# Makefile for UICC Card Programmer
+# Simplifies common development and deployment tasks
+
+.PHONY: help build build-backend build-frontend test clean dev deploy prod stop logs
+
+# Variables
+BACKEND_IMAGE := lfarizav/uicc-backend:latest
+FRONTEND_IMAGE := lfarizav/uicc-frontend:latest
+DOCKER_COMPOSE := docker-compose
+DOCKER_COMPOSE_PROD := docker-compose -f docker-compose.prod.yaml
+
+# Default target
+help:
+	@echo "UICC Card Programmer - Available Commands"
+	@echo "=========================================="
+	@echo ""
+	@echo "Development:"
+	@echo "  make build          - Build both backend and frontend Docker images"
+	@echo "  make build-backend  - Build only backend Docker image"
+	@echo "  make build-frontend - Build only frontend Docker image"
+	@echo "  make dev            - Start development environment"
+	@echo "  make test           - Run all tests"
+	@echo "  make clean          - Clean build artifacts and stop containers"
+	@echo ""
+	@echo "Deployment:"
+	@echo "  make deploy         - Deploy using docker-compose (development)"
+	@echo "  make prod           - Deploy production environment"
+	@echo "  make stop           - Stop all containers"
+	@echo "  make restart        - Restart all containers"
+	@echo ""
+	@echo "Utilities:"
+	@echo "  make logs           - Show container logs"
+	@echo "  make logs-backend   - Show backend logs"
+	@echo "  make logs-frontend  - Show frontend logs"
+	@echo "  make shell-backend  - Open shell in backend container"
+	@echo "  make shell-frontend - Open shell in frontend container"
+	@echo "  make health         - Check API health"
+	@echo ""
+	@echo "Building:"
+	@echo "  make compile        - Compile C binaries (program_uicc)"
+	@echo "  make build-deb      - Build Debian package"
+	@echo ""
+	@echo "Cleanup:"
+	@echo "  make clean-docker   - Remove all containers and images"
+	@echo "  make clean-logs     - Remove log files"
+	@echo ""
+
+# Build targets
+build: build-backend build-frontend
+	@echo "✓ Both images built successfully"
+
+build-backend:
+	@echo "Building backend Docker image..."
+	docker build -f api/Dockerfile -t $(BACKEND_IMAGE) .
+
+build-frontend:
+	@echo "Building frontend Docker image..."
+	docker build -f frontend/Dockerfile -t $(FRONTEND_IMAGE) ./frontend
+
+# Compile C binaries
+compile:
+	@echo "Compiling UICC binaries..."
+	make clean
+	make
+	@echo "✓ Binaries compiled: program_uicc, program_uicc_pcsc"
+
+# Testing
+test:
+	@echo "Running backend tests..."
+	cd api && pytest tests/ -v --cov=app --cov-report=html
+	@echo "✓ Tests completed"
+
+test-integration:
+	@echo "Running integration tests..."
+	cd api && pytest tests/ -v -m integration
+	@echo "✓ Integration tests completed"
+
+# Development
+dev: compile
+	@echo "Starting development environment..."
+	$(DOCKER_COMPOSE) up --build
+
+dev-detached: compile
+	@echo "Starting development environment in background..."
+	$(DOCKER_COMPOSE) up --build -d
+	@$(MAKE) -f Makefile.dev health
+
+# Deployment
+deploy:
+	@echo "Deploying with docker-compose..."
+	$(DOCKER_COMPOSE) pull
+	$(DOCKER_COMPOSE) up -d
+	@$(MAKE) -f Makefile.dev health
+
+prod:
+	@echo "Deploying production environment..."
+	$(DOCKER_COMPOSE_PROD) pull
+	$(DOCKER_COMPOSE_PROD) up -d
+	@$(MAKE) -f Makefile.dev health
+
+# Container management
+stop:
+	@echo "Stopping all containers..."
+	$(DOCKER_COMPOSE) down
+	$(DOCKER_COMPOSE_PROD) down 2>/dev/null || true
+
+restart:
+	@echo "Restarting containers..."
+	$(DOCKER_COMPOSE) restart
+
+restart-backend:
+	@echo "Restarting backend..."
+	$(DOCKER_COMPOSE) restart backend
+
+restart-frontend:
+	@echo "Restarting frontend..."
+	$(DOCKER_COMPOSE) restart frontend
+
+# Logs
+logs:
+	$(DOCKER_COMPOSE) logs -f
+
+logs-backend:
+	$(DOCKER_COMPOSE) logs -f backend
+
+logs-frontend:
+	$(DOCKER_COMPOSE) logs -f frontend
+
+# Shell access
+shell-backend:
+	$(DOCKER_COMPOSE) exec backend /bin/bash
+
+shell-frontend:
+	$(DOCKER_COMPOSE) exec frontend /bin/bash
+
+# Health check
+health:
+	@echo "Checking API health..."
+	@sleep 2
+	@curl -s http://localhost:9000/health | python3 -m json.tool || echo "❌ API not responding"
+
+# Debian package
+build-deb: compile
+	@echo "Building Debian package..."
+	./build-deb.sh
+	@echo "✓ Debian package created"
+
+install-deb: build-deb
+	@echo "Installing Debian package..."
+	sudo dpkg -i uicc-card-programmer_3.3.0_amd64.deb
+	sudo apt-get install -f -y
+
+# Cleanup
+clean:
+	@echo "Cleaning build artifacts..."
+	make -f Makefile clean 2>/dev/null || true
+	rm -rf api/__pycache__ api/app/__pycache__ frontend/__pycache__
+	rm -rf api/.pytest_cache api/htmlcov
+	rm -rf *.pyc **/*.pyc
+	rm -rf **/__pycache__
+	@echo "✓ Clean complete"
+
+clean-docker: stop
+	@echo "Removing Docker containers and images..."
+	docker rmi $(BACKEND_IMAGE) 2>/dev/null || true
+	docker rmi $(FRONTEND_IMAGE) 2>/dev/null || true
+	docker system prune -f
+	@echo "✓ Docker cleanup complete"
+
+clean-logs:
+	@echo "Removing log files..."
+	rm -rf logs/
+	@echo "✓ Logs removed"
+
+clean-all: clean clean-docker clean-logs
+	@echo "✓ Full cleanup complete"
+
+# Quick commands
+up: deploy
+down: stop
+ps:
+	$(DOCKER_COMPOSE) ps
+
+# Frontend and backend direct access
+api:
+	@echo "Opening API documentation..."
+	@echo "http://localhost:9000/docs"
+
+ui:
+	@echo "Opening UI..."
+	@echo "http://localhost:8501"
